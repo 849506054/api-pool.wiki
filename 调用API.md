@@ -22,6 +22,12 @@ API Pool 对外提供 **OpenAI 兼容** 接口，同时也支持 **OpenAI Respon
 
 > 兼容别名：`/chat/completions`、`/responses`、`/models`（不带 `/v1` 前缀同样可用）。
 
+### Responses 入口细节
+
+- 入站协议与上游 `protocol` 解耦：目标端点可以是 `responses`、`openai` 或 `anthropic`，跨协议时由网关转换（含流式与工具调用）。
+- `store: true` 时响应写入 `responses_store.db`，仅保留最近 **200** 条；默认不存储。
+- `previous_response_id` 从存储中读取历史续写；ID 不存在时返回 `invalid_request_error`。
+
 ## 发起请求
 
 ```bash
@@ -57,7 +63,7 @@ curl http://<主机>:<端口>/v1/chat/completions \
 ## 图片输入
 
 - 目标端点原生支持视觉（`is_vision=true`）时，图片直接透传；
-- 目标端点不支持视觉时，可按需求配置视觉模型预处理（图像由网关侧先交给视觉模型处理）。
+- 目标端点不支持视觉时，图片由 `role: vision` 的**图片解析池**（全池唯一）转译为文本后再转发给目标端点；该池无可用成员时图片原样转发，不阻断请求。详见[分组与路由](分组与路由)。
 
 ## 请求体限制与上游差异
 
@@ -69,7 +75,7 @@ curl http://<主机>:<端口>/v1/chat/completions \
 | 状态码 | 含义 |
 |--------|------|
 | `400` | 请求体非法，或上游返回 400（检查端点的 protocol / model / extra_payload 设置） |
-| `401` / `403` | 上游 Key 无效（若走了你自己的反代鉴权，也可能是网关层 Key 不匹配） |
+| `401` / `403` | 上游 Key 无效、上游网关/WAF 拦截或上游校验客户端指纹（UA 不符）；后者在该端点配置 `client_profile` 伪装（若走了你自己的反代鉴权，也可能是网关层 Key 不匹配） |
 | `404` | 路径不存在（Base URL 少了或重复了 `/v1`）或 Response 不存在 |
 | `429` | 上游限流，进入冷却 |
 | `500` | 池内所有端点均失败，`error.message` 中列出各端点错误 |
@@ -95,6 +101,20 @@ custom_providers:
 说明：
 
 - `model.provider` 必须写成 `custom:<名称>` 形式并与 `custom_providers[].name` 对应；
+- 走 Responses 入口（`POST /v1/responses`）时必须使用命名 provider 并显式声明协议，写在 `model` 段的 `api_mode` 会被静默忽略并回退到 `chat_completions`：
+
+```yaml
+model:
+  provider: custom:api-pool2-responses
+
+providers:
+  api-pool2-responses:
+    base_url: http://192.168.5.6:5200/v1
+    api_key: ${API_POOL2_API_KEY}
+    model: api-pool
+    api_mode: codex_responses
+```
+
 - `model.context_length` 按池内可能命中的模型**最小上下文上限**填写（单位为 token，不是 `max_context_k` 的千 token）；
 - 上游 Endpoint 的真实 Key 只在 API Pool 管理面板中配置，不写在 Hermes 侧。
 
